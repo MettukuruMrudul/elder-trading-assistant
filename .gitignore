@@ -1,0 +1,20 @@
+# Secrets and keys
+*token*
+*.env
+.env
+groq_test.py
+test_app.py
+
+# Python and cache
+__pycache__/
+*.pyc
+.vscode/
+
+# Large or private data
+*.xlsx
+Elder (1).xlsx
+qa_augmented.csv
+qa_augment_checkpoint.csv
+
+# Notebooks with outputs (cell 5 held the old token)
+*.ipynb
