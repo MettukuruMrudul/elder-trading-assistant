@@ -18,74 +18,34 @@ st.set_page_config(page_title="Elder Trading Assistant", page_icon="📈", layou
 
 st.markdown("""
 <style>
-    :root {
-        --card: #161b22;
-        --card-border: #2d3748;
-        --muted: #9aa4b2;
-        --text: #e6edf3;
-        --accent: #58a6ff;
-        --good: #2ecc71;
-        --bad: #ff6b6b;
-        --warn: #f5b841;
-    }
     .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1200px; }
     h1 { font-weight: 700; letter-spacing: -0.5px; margin-bottom: 0.2rem; }
     h2, h3 { font-weight: 600; letter-spacing: -0.2px; }
-
     div[data-testid="stMetric"] {
-        background: var(--card);
-        border: 1px solid var(--card-border);
+        background: #161b22;
+        border: 1px solid #2d3748;
         border-radius: 12px;
         padding: 14px 18px;
     }
-    div[data-testid="stMetricLabel"] p { color: var(--muted); font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.4px; }
+    div[data-testid="stMetricLabel"] p { color: #9aa4b2; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.4px; }
     div[data-testid="stMetricValue"] { font-weight: 650; }
-
-    .panel {
-        background: var(--card);
-        border: 1px solid var(--card-border);
-        border-radius: 12px;
-        padding: 16px 18px;
-        margin-bottom: 12px;
-    }
-    .panel-title {
-        color: var(--muted);
-        font-size: 0.78rem;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        margin-bottom: 8px;
-    }
-    .signal-green { color: var(--good); font-weight: 600; }
-    .signal-red { color: var(--bad); font-weight: 600; }
-    .signal-grey { color: var(--muted); font-weight: 600; }
-    .tick { color: var(--good); font-weight: 600; }
-    .cross { color: var(--bad); font-weight: 600; }
-
-    .summary-box {
-        background: #0f1620;
-        border-left: 4px solid var(--accent);
-        border-radius: 8px;
-        padding: 10px 14px;
-        margin-bottom: 8px;
-        color: var(--text);
-    }
+    .signal-green { color: #2ecc71; font-weight: 600; }
+    .signal-red { color: #ff6b6b; font-weight: 600; }
+    .signal-grey { color: #9aa4b2; font-weight: 600; }
+    .tick { color: #2ecc71; font-weight: 600; }
+    .cross { color: #ff6b6b; font-weight: 600; }
     .source-box {
-        background: var(--card);
-        border: 1px solid var(--card-border);
-        border-left: 4px solid var(--accent);
+        background: #161b22;
+        border: 1px solid #2d3748;
+        border-left: 4px solid #58a6ff;
         border-radius: 8px;
         padding: 12px 16px;
         margin-top: 8px;
     }
-    .source-label {
-        color: var(--muted);
-        font-size: 0.75rem;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-    }
+    .source-label { color: #9aa4b2; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.5px; }
     .disclaimer {
         background: #2a2416;
-        border-left: 4px solid var(--warn);
+        border-left: 4px solid #f5b841;
         padding: 10px 14px;
         border-radius: 6px;
         font-size: 0.9rem;
@@ -101,6 +61,9 @@ GEN_MODEL = "google/flan-t5-base"
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 RETRIEVE_K = 5
 SCORE_FLOOR = 0.35
+CHANNEL_SPAN = 13
+CHANNEL_PCT = 0.03
+PORTFOLIO_LIMIT = 0.06
 
 DISCLAIMER = (
     "Educational use only. This app describes what Elder's rules say and what past "
@@ -109,11 +72,10 @@ DISCLAIMER = (
 
 HOW_TO_USE = (
     "1. **Chat:** ask about Elder's ideas, or type `help`. Click an example to start.\n"
-    "2. **Indicators:** see today's readout for the ticker in the sidebar.\n"
+    "2. **Indicators:** today's readout for the ticker in the sidebar, including channels, stochastic, and divergences.\n"
     "3. **Position sizing:** enter an entry and stop to see how many shares your 2% limit allows.\n"
-    "4. **Backtest:** test Elder's Triple Screen on past prices and compare it with buy and hold.\n"
-    "5. Change the ticker, dates, and RSI band in the sidebar. The chat answers and the "
-    "readout update from there."
+    "4. **Portfolio (6%):** list open positions to check total risk against Elder's 6% limit.\n"
+    "5. **Backtest:** test the Triple Screen on past prices. Use the sidebar checkboxes to compare the buy-stop and trailing-stop versions."
 )
 
 EXAMPLE_QUESTIONS = [
@@ -241,7 +203,7 @@ def answer(text, models):
     return "\n\n".join(parts), source
 
 # =====================================================================
-# 4. POSITION SIZING (2% RULE)
+# 4. POSITION SIZING (2% RULE AND 6% PORTFOLIO RULE)
 # =====================================================================
 def size_numbers(account, entry, stop, risk_pct):
     risk_usd = account * risk_pct / 100
@@ -278,8 +240,14 @@ def handle_size(args):
     lines.append("The 2% Rule limits the loss if the stop is hit. It does not limit the position's market value.")
     return "\n".join(lines)
 
+def portfolio_risk(positions, account):
+    # positions: DataFrame with Entry, Stop, Shares. Risk per position = |entry - stop| x shares.
+    p = positions.dropna(subset=["Entry", "Stop", "Shares"])
+    risk = float(((p["Entry"] - p["Stop"]).abs() * p["Shares"]).sum())
+    return risk, risk / account if account > 0 else 0.0
+
 # =====================================================================
-# 5. INDICATORS AND TRADING RULES
+# 5. INDICATORS, TRADING RULES, AND READOUT
 # =====================================================================
 def ema(s, span):
     return s.ewm(span=span, adjust=False).mean()
@@ -294,6 +262,48 @@ def rsi(s, period=14):
     loss = (-delta.clip(upper=0)).rolling(period).mean()
     return 100 - (100 / (1 + gain / loss))
 
+def stochastic(d, k_period=14, d_period=3):
+    lo = d["Low"].rolling(k_period).min()
+    hi = d["High"].rolling(k_period).max()
+    k = 100 * (d["Close"] - lo) / (hi - lo)
+    return k, k.rolling(d_period).mean()
+
+def channels(d):
+    mid = ema(d["Close"], CHANNEL_SPAN)
+    return mid * (1 + CHANNEL_PCT), mid * (1 - CHANNEL_PCT)
+
+def swing_points(s, kind="low", left=2, right=2):
+    # A swing low (high) is the lowest (highest) value in a window of `left` bars before
+    # and `right` bars after. The last `right` bars cannot be confirmed, so they never count.
+    v = s.values
+    out = np.zeros(len(v), dtype=bool)
+    for i in range(left, len(v) - right):
+        window = v[i - left:i + right + 1]
+        if np.isnan(window).any():
+            continue
+        if kind == "low" and v[i] == window.min():
+            out[i] = True
+        if kind == "high" and v[i] == window.max():
+            out[i] = True
+    return out
+
+def divergences(d, indicator, lookback=60):
+    # Bullish: price makes a lower swing low while the indicator makes a higher low.
+    # Bearish: price makes a higher swing high while the indicator makes a lower high.
+    recent = d.iloc[-lookback:]
+    bull = bear = False
+    lows = np.where(swing_points(recent["Low"], "low"))[0]
+    if len(lows) >= 2:
+        a, b = lows[-2], lows[-1]
+        bull = bool(recent["Low"].iloc[b] < recent["Low"].iloc[a]
+                    and recent[indicator].iloc[b] > recent[indicator].iloc[a])
+    highs = np.where(swing_points(recent["High"], "high"))[0]
+    if len(highs) >= 2:
+        a, b = highs[-2], highs[-1]
+        bear = bool(recent["High"].iloc[b] > recent["High"].iloc[a]
+                    and recent[indicator].iloc[b] < recent[indicator].iloc[a])
+    return bull, bear
+
 def add_indicators(df):
     d = df.copy()
     d["EMA13"] = ema(d["Close"], 13)
@@ -307,6 +317,8 @@ def add_indicators(df):
     d["Force13"] = ema(raw_force, 13)
     d["BullPower"] = d["High"] - d["EMA13"]
     d["BearPower"] = d["Low"] - d["EMA13"]
+    d["StochK"], d["StochD"] = stochastic(d)
+    d["EnvUp"], d["EnvDown"] = channels(d)
     ema13_up = d["EMA13"] > d["EMA13"].shift(1)
     hist_up = d["Hist"] > d["Hist"].shift(1)
     d["Impulse"] = np.where(ema13_up & hist_up, "green",
@@ -336,32 +348,70 @@ def get_prices(ticker):
         df.columns = df.columns.get_level_values(0)
     return df
 
-def triple_screen(df, rsi_lo, rsi_hi):
-    d = add_indicators(df)
-    hist_up = d["Hist"] > d["Hist"].shift(1)
-    trend_up = weekly_uptrend(d)
-    rsi_prev = d["RSI"].shift(1)
-    rsi_cross = (rsi_prev <= rsi_lo) & (d["RSI"] > rsi_lo)
-    entry = trend_up & rsi_cross & hist_up
-    exit_ = (d["Close"] < d["EMA15"]) | (~trend_up) | (d["RSI"] > rsi_hi)
-
-    pos = np.zeros(len(d))
+def simulate(d, use_buystop=True, use_trailing=True):
+    # Day-by-day simulation. State at the close of day t-1 decides what happens on day t.
+    o, h, l, c = d["Open"].values, d["High"].values, d["Low"].values, d["Close"].values
+    sig = d["EntrySignal"].values
+    cexit = d["CloseExit"].values
+    n = len(d)
+    ret = np.zeros(n)
+    pos = np.zeros(n)
     in_pos = False
-    for i in range(len(d)):
-        if not in_pos and entry.iloc[i]:
-            in_pos = True
-        elif in_pos and exit_.iloc[i]:
-            in_pos = False
-        pos[i] = 1.0 if in_pos else 0.0
+    pending = False
+    level = np.nan
+    trades = 0
+
+    for t in range(1, n):
+        exited = False
+
+        if in_pos:
+            stopped = False
+            if use_trailing and t >= 2:
+                stop = min(l[t - 1], l[t - 2])
+                if l[t] <= stop:
+                    fill = min(o[t], stop)
+                    ret[t] = fill / c[t - 1] - 1
+                    in_pos, exited, stopped = False, True, True
+            if not stopped:
+                ret[t] = c[t] / c[t - 1] - 1
+                if cexit[t]:
+                    in_pos, exited = False, True
+        else:
+            if pending and h[t] >= level:
+                fill = max(o[t], level)
+                ret[t] = c[t] / fill - 1
+                in_pos = True
+                trades += 1
+        pending = False
+
+        if not in_pos and not exited and sig[t]:
+            if use_buystop:
+                pending, level = True, h[t]
+            else:
+                in_pos = True
+                trades += 1
+
+        pos[t] = 1.0 if in_pos else 0.0
+    return np.nan_to_num(ret), pos, trades
+
+def triple_screen(df, rsi_lo, rsi_hi, use_buystop=True, use_trailing=True):
+    d = add_indicators(df)
+    trend_up = weekly_uptrend(d)
+    hist_up = d["Hist"] > d["Hist"].shift(1)
+    rsi_cross = (d["RSI"].shift(1) <= rsi_lo) & (d["RSI"] > rsi_lo)
     d["WeeklyUp"] = trend_up
-    d["Position"] = pos
+    d["EntrySignal"] = (trend_up & rsi_cross & hist_up).fillna(False).astype(bool)
+    d["CloseExit"] = ((d["Close"] < d["EMA15"]) | (~trend_up) | (d["RSI"] > rsi_hi)).fillna(False).astype(bool)
     d["MarketRet"] = d["Close"].pct_change().fillna(0)
-    d["StratRet"] = d["Position"].shift(1).fillna(0) * d["MarketRet"]
+    ret, pos, trades = simulate(d, use_buystop, use_trailing)
+    d["StratRet"] = ret
+    d["Position"] = pos
+    d.attrs["trades"] = trades
     return d
 
-def readout(prices):
+def readout(prices, use_buystop=True, use_trailing=True):
     # One function computes today's readout, used by /check, the header, and the Indicators tab
-    d = triple_screen(prices, 50, 53)
+    d = triple_screen(prices, 50, 53, use_buystop, use_trailing)
     last, prev = d.iloc[-1], d.iloc[-2]
 
     up_trend = bool(last["WeeklyUp"])
@@ -379,11 +429,27 @@ def readout(prices):
 
     bear_buy = bool(up_trend and last["BearPower"] < 0 and last["BearPower"] > prev["BearPower"])
     bull_short = bool(down_trend and last["BullPower"] > 0 and last["BullPower"] < prev["BullPower"])
-    entry_today = bool(d["Position"].iloc[-1] == 1 and d["Position"].iloc[-2] == 0)
+
+    if last["Close"] > last["EnvUp"]:
+        zone = "above the channel"
+    elif last["Close"] < last["EnvDown"]:
+        zone = "below the channel"
+    else:
+        zone = "inside the channel"
+
+    k, dd = float(last["StochK"]), float(last["StochD"])
+    if k > 80:
+        stoch_zone = "overbought"
+    elif k < 20:
+        stoch_zone = "oversold"
+    else:
+        stoch_zone = "neutral"
+
+    div_macd_bull, div_macd_bear = divergences(d, "Hist")
+    div_force_bull, div_force_bear = divergences(d, "Force13")
 
     strat = (1 + d["StratRet"]).cumprod().iloc[-1] - 1
     bh = (1 + d["MarketRet"]).cumprod().iloc[-1] - 1
-    trades = int((d["Position"].diff() == 1).sum())
 
     return {
         "d": d,
@@ -399,15 +465,29 @@ def readout(prices):
         "met": met,
         "bear_buy": bear_buy,
         "bull_short": bull_short,
-        "entry_today": entry_today,
+        "entry_today": bool(last["EntrySignal"]),
+        "zone": zone,
+        "stoch_k": k,
+        "stoch_d": dd,
+        "stoch_zone": stoch_zone,
+        "div_macd": (div_macd_bull, div_macd_bear),
+        "div_force": (div_force_bull, div_force_bear),
         "strat": strat,
         "bh": bh,
-        "trades": trades,
+        "trades": d.attrs.get("trades", 0),
         "has_volume": bool(d["Volume"].tail(30).sum() > 0),
     }
 
 def yn(b):
     return "yes" if b else "no"
+
+def div_text(pair):
+    bull, bear = pair
+    if bull:
+        return "bullish divergence"
+    if bear:
+        return "bearish divergence"
+    return "none"
 
 def check_text(ticker):
     ticker = ticker.upper()
@@ -442,7 +522,11 @@ def check_text(ticker):
         f"  - Buying signal (uptrend, bear power below zero and rising): {yn(r['bear_buy'])}",
         f"  - Selling signal (downtrend, bull power above zero and falling): {yn(r['bull_short'])}",
         *force_lines,
-        f"- Triple Screen: {r['met']} of 3 conditions met (weekly uptrend, RSI above 50, MACD histogram rising). Entry trigger on the last day: {yn(r['entry_today'])}",
+        f"- Stochastic (14, 3): %K {r['stoch_k']:.0f}, %D {r['stoch_d']:.0f}, {r['stoch_zone']}",
+        f"- Channel (13-day EMA, ±{CHANNEL_PCT:.0%}): price is {r['zone']}",
+        f"- Divergence, MACD histogram: {div_text(r['div_macd'])}",
+        f"- Divergence, Force Index: {div_text(r['div_force'])}",
+        f"- Triple Screen: {r['met']} of 3 conditions met (weekly uptrend, RSI above 50, MACD histogram rising). Entry signal today: {yn(r['entry_today'])}",
         "",
         f"**Backtest of the Triple Screen, {d.index[0].date()} to {d.index[-1].date()}:** strategy {r['strat']:.2%} vs buy and hold {r['bh']:.2%}, with {r['trades']} trades.",
         "",
@@ -459,14 +543,17 @@ def sidebar_controls():
     start = st.sidebar.date_input("Start date", value=date(2020, 1, 1))
     end = st.sidebar.date_input("End date", value=date(2025, 12, 31))
     rsi_lo, rsi_hi = st.sidebar.slider("RSI band", 0, 100, (50, 53))
+    st.sidebar.markdown("**Elder's trade rules**")
+    use_buystop = st.sidebar.checkbox("Buy-stop entry (above prior high)", value=True)
+    use_trailing = st.sidebar.checkbox("Two-bar trailing stop", value=True)
     account = st.sidebar.number_input("Account size (USD)", min_value=100.0, value=20000.0, step=100.0)
     st.sidebar.caption(DISCLAIMER)
-    return ticker, start, end, rsi_lo, rsi_hi, account
+    return ticker, start, end, rsi_lo, rsi_hi, account, use_buystop, use_trailing
 
 # =====================================================================
 # 7. SUMMARY HEADER (shown above every tab)
 # =====================================================================
-def summary_header(ticker):
+def summary_header(ticker, use_buystop, use_trailing):
     try:
         with st.spinner(f"Loading {ticker} prices..."):
             prices = get_prices(ticker)
@@ -477,7 +564,7 @@ def summary_header(ticker):
         st.info(f"Not enough price history for {ticker} yet.")
         return
 
-    r = readout(prices)
+    r = readout(prices, use_buystop, use_trailing)
     last = r["last"]
     prev_close = r["prev"]["Close"]
     change = (last["Close"] / prev_close - 1) * 100
@@ -486,7 +573,7 @@ def summary_header(ticker):
     c1.metric(f"{ticker} close", f"USD {last['Close']:,.2f}", f"{change:+.2f}% vs prior day")
     c2.metric("Market state", r["state_short"])
     c3.metric("Triple Screen", f"{r['met']} of 3")
-    c4.metric("Entry trigger today", "Yes" if r["entry_today"] else "No")
+    c4.metric("Entry signal today", "Yes" if r["entry_today"] else "No")
 
 # =====================================================================
 # 8. CHAT TAB
@@ -499,8 +586,7 @@ def chat_tab(models):
         st.session_state.history = []
 
     with st.form("ask_form", clear_on_submit=True):
-        typed = st.text_input("Your question",
-                              placeholder="For example: What is the Force Index?")
+        typed = st.text_input("Your question", placeholder="For example: What is the Force Index?")
         submitted = st.form_submit_button("Ask")
 
     st.caption("Or try an example:")
@@ -540,12 +626,12 @@ def chat_tab(models):
                 )
 
 # =====================================================================
-# 9. INDICATORS TAB (grouped into labelled panels)
+# 9. INDICATORS TAB
 # =====================================================================
 def tick(ok):
     return '<span class="tick">✔</span>' if ok else '<span class="cross">✘</span>'
 
-def indicator_tab(ticker):
+def indicator_tab(ticker, use_buystop, use_trailing):
     st.subheader(f"Elder's indicators: {ticker}")
     try:
         with st.spinner(f"Calculating indicators for {ticker}..."):
@@ -557,84 +643,99 @@ def indicator_tab(ticker):
         st.warning("Not enough price history for the 200-day and weekly rules.")
         return
 
-    r = readout(prices)
+    r = readout(prices, use_buystop, use_trailing)
     last = r["last"]
     impulse = last["Impulse"]
     colour = {"green": "signal-green", "red": "signal-red", "blue": "signal-grey"}[impulse]
-
     st.caption(f"Last date {r['date']}  |  Close USD {last['Close']:,.2f}")
 
-    # Panel 1: Market state and Impulse
     p1, p2 = st.columns(2)
-    with p1:
-        st.markdown('<div class="panel"><div class="panel-title">Trend</div>', unsafe_allow_html=True)
+    with p1.container(border=True):
+        st.markdown("**Trend**")
         st.metric("Market state", r["state_short"])
         st.markdown(
-            f'<div style="margin-top:8px;">Impulse bar: <span class="{colour}">{impulse.capitalize()}</span></div>'
-            f'<div style="color:#9aa4b2;font-size:0.9rem;margin-top:4px;">'
+            f'Impulse bar: <span class="{colour}">{impulse.capitalize()}</span>. '
             f"Long entries {'permitted' if impulse != 'red' else 'not permitted'}, "
-            f"short entries {'permitted' if impulse != 'green' else 'not permitted'}.</div>"
-            "</div>",
+            f"short entries {'permitted' if impulse != 'green' else 'not permitted'}.",
             unsafe_allow_html=True,
         )
-    with p2:
-        st.markdown('<div class="panel"><div class="panel-title">Triple Screen checklist</div>', unsafe_allow_html=True)
+    with p2.container(border=True):
+        st.markdown("**Triple Screen checklist**")
         st.markdown(
             f"<div>{tick(r['up_trend'])} Weekly uptrend</div>"
             f"<div>{tick(r['rsi_ok'])} RSI above 50</div>"
             f"<div>{tick(r['hist_ok'])} MACD histogram rising</div>"
-            f"<div style='margin-top:10px;color:#9aa4b2;'>Entry trigger today: "
-            f"<b>{'Yes' if r['entry_today'] else 'No'}</b></div>"
-            "</div>",
+            f"<div style='margin-top:8px;color:#9aa4b2;'>Entry signal today: "
+            f"<b>{'Yes' if r['entry_today'] else 'No'}</b></div>",
             unsafe_allow_html=True,
         )
 
-    # Panel 2: Elder-ray
-    st.markdown('<div class="panel"><div class="panel-title">Elder-ray</div>', unsafe_allow_html=True)
-    e1, e2, e3, e4 = st.columns(4)
-    e1.metric("Bull power", f"{last['BullPower']:,.2f}")
-    e2.metric("Bear power", f"{last['BearPower']:,.2f}")
-    e3.metric("Buying signal", "Yes" if r["bear_buy"] else "No")
-    e4.metric("Selling signal", "Yes" if r["bull_short"] else "No")
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("**Elder-ray**")
+        e1, e2, e3, e4 = st.columns(4)
+        e1.metric("Bull power", f"{last['BullPower']:,.2f}")
+        e2.metric("Bear power", f"{last['BearPower']:,.2f}")
+        e3.metric("Buying signal", "Yes" if r["bear_buy"] else "No")
+        e4.metric("Selling signal", "Yes" if r["bull_short"] else "No")
 
-    # Panel 3: Force Index
-    st.markdown('<div class="panel"><div class="panel-title">Force Index</div>', unsafe_allow_html=True)
+    p3, p4 = st.columns(2)
+    with p3.container(border=True):
+        st.markdown("**Stochastic (14, 3)**")
+        s1, s2 = st.columns(2)
+        s1.metric("%K", f"{r['stoch_k']:.0f}")
+        s2.metric("%D", f"{r['stoch_d']:.0f}")
+        st.caption(f"Zone: {r['stoch_zone']} (overbought above 80, oversold below 20)")
+    with p4.container(border=True):
+        st.markdown("**Channel**")
+        st.metric("Price vs channel", r["zone"].replace("the ", "").capitalize())
+        st.caption(f"13-day EMA with ±{CHANNEL_PCT:.0%} bands: "
+                   f"USD {last['EnvDown']:,.2f} to USD {last['EnvUp']:,.2f}")
+
+    with st.container(border=True):
+        st.markdown("**Divergences**")
+        d1, d2 = st.columns(2)
+        d1.metric("MACD histogram", div_text(r["div_macd"]).capitalize())
+        if r["has_volume"]:
+            d2.metric("Force Index", div_text(r["div_force"]).capitalize())
+        else:
+            d2.metric("Force Index", "Unavailable (no volume)")
+        st.caption("Divergences are judged on the last 60 bars using confirmed swing points.")
+
     if r["has_volume"]:
-        f1, f2 = st.columns(2)
-        f1.metric("2-day", f"{last['Force2']:,.0f}")
-        f2.metric("13-day", f"{last['Force13']:,.0f}")
+        with st.container(border=True):
+            st.markdown("**Force Index**")
+            f1, f2 = st.columns(2)
+            f1.metric("2-day", f"{last['Force2']:,.0f}")
+            f2.metric("13-day", f"{last['Force13']:,.0f}")
     else:
         st.info("Force Index is unavailable: this ticker has no volume data.")
-    st.markdown("</div>", unsafe_allow_html=True)
 
     st.caption("A readout of Elder's rules applied to past prices. Not a recommendation.")
 
 # =====================================================================
-# 10. POSITION SIZING TAB
+# 10. POSITION SIZING TAB (2% RULE)
 # =====================================================================
 def risk_tab(account):
     st.subheader("Position sizing (Elder's 2% Rule)")
-    st.markdown('<div class="panel"><div class="panel-title">Inputs</div>', unsafe_allow_html=True)
-    c1, c2, c3 = st.columns(3)
-    entry = c1.number_input("Entry price", min_value=0.01, value=100.0, step=1.0)
-    stop = c2.number_input("Stop price", min_value=0.01, value=95.0, step=1.0)
-    risk_pct = c3.number_input("Risk per trade (%)", min_value=0.1, max_value=10.0, value=2.0, step=0.1)
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("**Inputs**")
+        c1, c2, c3 = st.columns(3)
+        entry = c1.number_input("Entry price", min_value=0.01, value=100.0, step=1.0)
+        stop = c2.number_input("Stop price", min_value=0.01, value=95.0, step=1.0)
+        risk_pct = c3.number_input("Risk per trade (%)", min_value=0.1, max_value=10.0, value=2.0, step=0.1)
 
     if entry == stop:
         st.error("Entry and stop must be different.")
         return
 
     risk_usd, per_share, shares, cost = size_numbers(account, entry, stop, risk_pct)
-
-    st.markdown('<div class="panel"><div class="panel-title">Result</div>', unsafe_allow_html=True)
-    c4, c5, c6 = st.columns(3)
-    c4.metric("Max loss allowed", f"USD {risk_usd:,.2f}")
-    c5.metric("Max shares", shares)
-    c6.metric("Position value", f"USD {cost:,.2f}")
-    st.progress(min(risk_pct / 2.0, 1.0), text=f"Using {risk_pct:g}% of the 2% limit")
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("**Result**")
+        c4, c5, c6 = st.columns(3)
+        c4.metric("Max loss allowed", f"USD {risk_usd:,.2f}")
+        c5.metric("Max shares", shares)
+        c6.metric("Position value", f"USD {cost:,.2f}")
+        st.progress(min(risk_pct / 2.0, 1.0), text=f"Using {risk_pct:g}% of the 2% limit")
 
     if risk_pct > 2:
         st.warning("Elder's rule caps single-trade risk at 2%.")
@@ -642,7 +743,40 @@ def risk_tab(account):
         st.warning("The stop is too far from entry for this risk amount.")
 
 # =====================================================================
-# 11. BACKTEST TAB
+# 11. PORTFOLIO TAB (6% RULE)
+# =====================================================================
+def portfolio_tab(account):
+    st.subheader("Portfolio risk (Elder's 6% rule)")
+    st.caption("List your open positions. Risk per position is |entry minus stop| x shares. "
+               "Elder's rule keeps total open risk at or below 6% of the account.")
+
+    default = pd.DataFrame({
+        "Ticker": ["AAPL", "BTC-USD"],
+        "Entry": [100.0, 60000.0],
+        "Stop": [95.0, 57000.0],
+        "Shares": [40, 1],
+    })
+    with st.container(border=True):
+        positions = st.data_editor(default, num_rows="dynamic", key="positions")
+
+    risk, pct = portfolio_risk(positions, account)
+    limit = account * PORTFOLIO_LIMIT
+
+    with st.container(border=True):
+        st.markdown("**Total open risk**")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Open risk", f"USD {risk:,.2f}")
+        c2.metric("6% limit", f"USD {limit:,.2f}")
+        c3.metric("Share of account at risk", f"{pct:.1%}")
+        st.progress(min(pct / PORTFOLIO_LIMIT, 1.0), text=f"{pct:.1%} of account at risk (limit 6%)")
+
+    if pct > PORTFOLIO_LIMIT:
+        st.error("Total open risk is above Elder's 6% limit. Reduce positions or tighten stops.")
+    else:
+        st.success("Total open risk is within Elder's 6% limit.")
+
+# =====================================================================
+# 12. BACKTEST TAB
 # =====================================================================
 def backtest_figure(d, equity, bh, entries, exits, ticker):
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
@@ -660,7 +794,6 @@ def backtest_figure(d, equity, bh, entries, exits, ticker):
     fig.add_trace(go.Scatter(x=d.index[exits], y=d["Close"][exits], mode="markers",
                              name="Exit", marker=dict(symbol="triangle-down", size=10, color="#ff6b6b")),
                   row=1, col=1)
-
     fig.add_trace(go.Scatter(x=d.index, y=(equity - 1) * 100, name="Strategy PnL (%)",
                              line=dict(color="#58a6ff")), row=2, col=1)
     fig.add_trace(go.Scatter(x=d.index, y=(bh - 1) * 100, name="Buy & hold PnL (%)",
@@ -680,8 +813,13 @@ def backtest_figure(d, equity, bh, entries, exits, ticker):
     fig.update_yaxes(title_text="PnL (%)", row=2, col=1)
     return fig
 
-def backtest_tab(ticker, start, end, rsi_lo, rsi_hi):
+def backtest_tab(ticker, start, end, rsi_lo, rsi_hi, use_buystop, use_trailing):
     st.subheader(f"Backtest: {ticker}")
+    rules = []
+    rules.append("buy-stop entry" if use_buystop else "close-price entry")
+    rules.append("two-bar trailing stop" if use_trailing else "close-based exit only")
+    st.caption("Rules in use: " + ", ".join(rules) + ". Change them in the sidebar to compare.")
+
     if start >= end:
         st.error("Start date must be before end date.")
         return
@@ -698,7 +836,8 @@ def backtest_tab(ticker, start, end, rsi_lo, rsi_hi):
         st.error(f"No price data for {ticker}.")
         return
 
-    d = triple_screen(prices, rsi_lo, rsi_hi).loc[str(start):str(end)]
+    full = triple_screen(prices, rsi_lo, rsi_hi, use_buystop, use_trailing)
+    d = full.loc[str(start):str(end)]
     if len(d) < 2:
         st.error("Not enough data in that date range.")
         return
@@ -713,17 +852,17 @@ def backtest_tab(ticker, start, end, rsi_lo, rsi_hi):
     sd = d["StratRet"].std()
     sharpe = np.sqrt(ppy) * d["StratRet"].mean() / sd if sd > 0 else 0.0
 
-    st.markdown('<div class="panel"><div class="panel-title">Performance</div>', unsafe_allow_html=True)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Strategy return", f"{equity.iloc[-1] - 1:.2%}")
-    c2.metric("Buy & hold return", f"{bh.iloc[-1] - 1:.2%}")
-    c3.metric("Max drawdown", f"{dd.min():.2%}")
-    c4.metric("Trades", int(entries.sum()))
-    c5, c6, c7 = st.columns(3)
-    c5.metric("CAGR (strategy)", f"{equity.iloc[-1] ** (1 / years) - 1:.2%}")
-    c6.metric("Days in market", f"{d['Position'].mean():.1%}")
-    c7.metric("Sharpe ratio", f"{sharpe:.2f}")
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown("**Performance**")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Strategy return", f"{equity.iloc[-1] - 1:.2%}")
+        c2.metric("Buy & hold return", f"{bh.iloc[-1] - 1:.2%}")
+        c3.metric("Max drawdown", f"{dd.min():.2%}")
+        c4.metric("Trades", int(entries.sum()))
+        c5, c6, c7 = st.columns(3)
+        c5.metric("CAGR (strategy)", f"{equity.iloc[-1] ** (1 / years) - 1:.2%}")
+        c6.metric("Days in market", f"{d['Position'].mean():.1%}")
+        c7.metric("Sharpe ratio", f"{sharpe:.2f}")
 
     st.info(
         f"The rules were in the market {d['Position'].mean():.1%} of the time. "
@@ -731,11 +870,11 @@ def backtest_tab(ticker, start, end, rsi_lo, rsi_hi):
     )
 
     fig = backtest_figure(d, equity, bh, entries, exits, ticker)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig)
     st.caption("Hover over the chart to see values. Drag to zoom; double-click to reset.")
 
 # =====================================================================
-# 12. PAGE LAYOUT
+# 13. PAGE LAYOUT
 # =====================================================================
 st.title("📈 Elder Trading Assistant")
 st.markdown(f'<div class="disclaimer">{DISCLAIMER}</div>', unsafe_allow_html=True)
@@ -743,12 +882,13 @@ st.markdown(f'<div class="disclaimer">{DISCLAIMER}</div>', unsafe_allow_html=Tru
 with st.expander("How to use this app"):
     st.markdown(HOW_TO_USE)
 
-ticker, start, end, rsi_lo, rsi_hi, account = sidebar_controls()
+(ticker, start, end, rsi_lo, rsi_hi, account,
+ use_buystop, use_trailing) = sidebar_controls()
 
-summary_header(ticker)
+summary_header(ticker, use_buystop, use_trailing)
 
-tab_chat, tab_ind, tab_risk, tab_bt = st.tabs(
-    ["Chat", "Indicators", "Position sizing", "Backtest"]
+tab_chat, tab_ind, tab_risk, tab_port, tab_bt = st.tabs(
+    ["Chat", "Indicators", "Position sizing", "Portfolio (6%)", "Backtest"]
 )
 
 with tab_chat:
@@ -756,8 +896,10 @@ with tab_chat:
         models = load_models()
     chat_tab(models)
 with tab_ind:
-    indicator_tab(ticker)
+    indicator_tab(ticker, use_buystop, use_trailing)
 with tab_risk:
     risk_tab(account)
+with tab_port:
+    portfolio_tab(account)
 with tab_bt:
-    backtest_tab(ticker, start, end, rsi_lo, rsi_hi)
+    backtest_tab(ticker, start, end, rsi_lo, rsi_hi, use_buystop, use_trailing)
